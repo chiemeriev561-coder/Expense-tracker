@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"os"
+	"sort"
 
 	"expense-tracker/pkg/storage"
 	"expense-tracker/pkg/tracker"
@@ -24,40 +25,46 @@ var listCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		path, err := storage.GetDatabasePath(dbPathFlag)
 		if err != nil {
-			return err
+				return err
 		}
 
 		expenses, err := storage.LoadExpenses(path)
 		if err != nil {
-			return err
+				return err
 		}
 
 		if len(expenses) == 0 {
-			color.Yellow("No expenses found. Use 'expense-tracker add' to log your first expense!")
-			return nil
+				color.Yellow("No expenses found. Use 'expense-tracker add' to log your first expense!")
+				return nil
 		}
 
 		filtered := tracker.FilterExpenses(expenses, listCategory, listMonth)
 
 		if len(filtered) == 0 {
-			color.Yellow("No expenses match the specified filters.")
-			return nil
+				color.Yellow("No expenses match the specified filters.")
+				return nil
 		}
 
-		// Configure Tablewriter
+		// Sort by date descending (most recent first)
+		sort.Slice(filtered, func(i, j int) bool {
+				return filtered[i].Date.After(filtered[j].Date)
+		})
+
+		// Configure Tablewriter with index column
 		table := tablewriter.NewTable(os.Stdout)
-		table.Header("ID", "Date", "Amount", "Category", "Description")
+		table.Header("#", "ID", "Date", "Amount", "Category", "Description")
 
 		total := 0.0
-		for _, exp := range filtered {
-			table.Append(
-				exp.ID,
-				exp.Date.Format("2006-01-02"),
-				fmt.Sprintf("$%.2f", exp.Amount),
-				exp.Category,
-				exp.Description,
-			)
-			total += exp.Amount
+		for i, exp := range filtered {
+				table.Append(
+					fmt.Sprintf("%d", i+1),
+					exp.ID,
+					exp.Date.Format("2006-01-02"),
+					fmt.Sprintf("$%.2f", exp.Amount),
+					exp.Category,
+					exp.Description,
+				)
+				total += exp.Amount
 		}
 
 		table.Render()

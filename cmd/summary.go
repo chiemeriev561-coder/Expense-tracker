@@ -85,13 +85,20 @@ var summaryCmd = &cobra.Command{
 		const barWidth = 20
 
 		for _, b := range breakdowns {
-			percentage := (b.Amount / summary.Total) * 100
-			filled := int((b.Amount / summary.Total) * float64(barWidth))
-			if filled < 0 {
+			var percentage float64
+			var filled int
+			if summary.Total > 0 {
+				percentage = (b.Amount / summary.Total) * 100
+				filled = int((b.Amount / summary.Total) * float64(barWidth))
+				if filled < 0 {
+					filled = 0
+				}
+				if filled > barWidth {
+					filled = barWidth
+				}
+			} else {
+				percentage = 0
 				filled = 0
-			}
-			if filled > barWidth {
-				filled = barWidth
 			}
 
 			// Render visual bar

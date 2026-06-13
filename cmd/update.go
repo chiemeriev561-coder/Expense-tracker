@@ -3,6 +3,8 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"expense-tracker/pkg/storage"
@@ -20,12 +22,12 @@ var (
 )
 
 var updateCmd = &cobra.Command{
-	Use:   "update [id]",
+	Use:   "update [id|number]",
 	Short: "Update an existing expense",
-	Long:  `Modifies specific fields (amount, category, description, date) of an existing expense by ID.`,
+	Long:  `Modifies specific fields (amount, category, description, date) of an existing expense by ID or list number.`,
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		id := args[0]
+		target := strings.TrimSpace(args[0])
 
 		path, err := storage.GetDatabasePath(dbPathFlag)
 		if err != nil {
@@ -35,6 +37,15 @@ var updateCmd = &cobra.Command{
 		expenses, err := storage.LoadExpenses(path)
 		if err != nil {
 			return err
+		}
+
+		// Resolve id if user passed a numeric index
+		id := target
+		if n, perr := strconv.Atoi(target); perr == nil && n >= 1 {
+			if n > len(expenses) {
+				return fmt.Errorf("expense #%d not found (only %d expense(s) exist)", n, len(expenses))
+			}
+			id = expenses[n-1].ID
 		}
 
 		var amountPtr *float64
@@ -54,15 +65,24 @@ var updateCmd = &cobra.Command{
 
 		var datePtr *time.Time
 		if cmd.Flags().Changed("date") {
-			parsedDate, err := time.Parse("2006-01-02", updateDateStr)
+			parsedDate, err := tryMultipleDateParsers(updateDateStr)
 			if err != nil {
-				return fmt.Errorf("invalid date format, must be YYYY-MM-DD: %w", err)
+				return fmt.Errorf("invalid date: %w", err)
 			}
 			datePtr = &parsedDate
 		}
 
 		if amountPtr == nil && categoryPtr == nil && descriptionPtr == nil && datePtr == nil {
 			return errors.New("at least one field flag (--amount, --category, --description, --date) must be provided to update")
+		}
+
+		// Capture previous values for nicer output
+		var prev storage.Expense
+		for _, e := range expenses {
+			if e.ID == id {
+				prev = e
+				break
+			}
 		}
 
 		updatedExpenses, updatedExp, err := tracker.UpdateExpense(expenses, id, amountPtr, categoryPtr, descriptionPtr, datePtr)
@@ -78,10 +98,25 @@ var updateCmd = &cobra.Command{
 		}
 
 		color.Green("✓ Expense %s updated successfully!", id)
-		fmt.Printf("  Amount:      $%.2f\n", updatedExp.Amount)
-		fmt.Printf("  Category:    %s\n", updatedExp.Category)
-		fmt.Printf("  Date:        %s\n", updatedExp.Date.Format("2006-01-02"))
-		if updatedExp.Description != "" {
+		// Show before -> after for changed fields
+		if amountPtr != nil {
+			fmt.Printf("  Amount:      $%.2f -> $%.2f\n", prev.Amount, updatedExp.Amount)
+		} else {
+			fmt.Printf("  Amount:      $%.2f\n", updatedExp.Amount)
+		}
+		if categoryPtr != nil {
+			fmt.Printf("  Category:    %s -> %s\n", prev.Category, updatedExp.Category)
+		} else {
+			fmt.Printf("  Category:    %s\n", updatedExp.Category)
+		}
+		if datePtr != nil {
+			fmt.Printf("  Date:        %s -> %s\n", prev.Date.Format("2006-01-02"), updatedExp.Date.Format("2006-01-02"))
+		} else {
+			fmt.Printf("  Date:        %s\n", updatedExp.Date.Format("2006-01-02"))
+		}
+		if descriptionPtr != nil {
+			fmt.Printf("  Description: %q -> %q\n", prev.Description, updatedExp.Description)
+		} else if updatedExp.Description != "" {
 			fmt.Printf("  Description: %s\n", updatedExp.Description)
 		}
 

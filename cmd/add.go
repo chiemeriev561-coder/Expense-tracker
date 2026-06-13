@@ -1,7 +1,11 @@
 package cmd
 
 import (
+	"bufio"
 	"fmt"
+	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"expense-tracker/pkg/storage"
@@ -18,6 +22,17 @@ var (
 	addDateStr     string
 )
 
+// tryMultipleDateParsers attempts to parse a date using common formats.
+func tryMultipleDateParsers(s string) (time.Time, error) {
+	formats := []string{"2006-01-02", "2006/01/02", "02-01-2006", "02/01/2006"}
+	for _, f := range formats {
+		if t, err := time.Parse(f, s); err == nil {
+			return t, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("unrecognized date format: %s", s)
+}
+
 var addCmd = &cobra.Command{
 	Use:   "add",
 	Short: "Add a new expense",
@@ -29,14 +44,38 @@ var addCmd = &cobra.Command{
 			return err
 		}
 
+		// Amount: allow interactive entry when flag not provided
+		if !cmd.Flags().Changed("amount") {
+			reader := bufio.NewReader(os.Stdin)
+			for {
+				fmt.Print("Amount (e.g. 12.34): ")
+				raw, _ := reader.ReadString('\n')
+				raw = strings.TrimSpace(raw)
+				if raw == "" {
+					fmt.Println("Amount is required.")
+					continue
+				}
+				// strip $ and commas
+				raw = strings.ReplaceAll(raw, "$", "")
+				raw = strings.ReplaceAll(raw, ",", "")
+				val, perr := strconv.ParseFloat(raw, 64)
+				if perr != nil || val <= 0 {
+					fmt.Println("Invalid amount. Enter a positive number like 12.34")
+					continue
+				}
+				addAmount = val
+				break
+			}
+		}
+
 		// Parse date
 		var date time.Time
 		if addDateStr != "" {
-			var err error
-			date, err = time.Parse("2006-01-02", addDateStr)
+			parsed, err := tryMultipleDateParsers(addDateStr)
 			if err != nil {
-				return fmt.Errorf("invalid date format, must be YYYY-MM-DD: %w", err)
+				return fmt.Errorf("invalid date: %w", err)
 			}
+			date = parsed
 		} else {
 			date = time.Now()
 		}
@@ -77,8 +116,6 @@ func init() {
 	addCmd.Flags().StringVarP(&addCategory, "category", "c", "General", "Category of the expense")
 	addCmd.Flags().StringVarP(&addDescription, "description", "d", "", "Description of the expense")
 	addCmd.Flags().StringVarP(&addDateStr, "date", "t", "", "Date of the expense in YYYY-MM-DD format (defaults to today)")
-
-	_ = addCmd.MarkFlagRequired("amount")
 
 	RootCmd.AddCommand(addCmd)
 }
