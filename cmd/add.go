@@ -24,52 +24,83 @@ var (
 
 // tryMultipleDateParsers attempts to parse a date using common formats.
 func tryMultipleDateParsers(s string) (time.Time, error) {
-	formats := []string{"2006-01-02", "2006/01/02", "02-01-2006", "02/01/2006"}
+	formats := []string{
+		"2006-01-02",
+		"2006/01/02",
+		"02-01-2006",
+		"02/01/2006",
+	}
+
 	for _, f := range formats {
 		if t, err := time.Parse(f, s); err == nil {
 			return t, nil
 		}
 	}
-	return time.Time{}, fmt.Errorf("unrecognized date format: %s", s)
+
+	return time.Time{}, fmt.Errorf(
+		"unrecognized date format: %s (try YYYY-MM-DD, YYYY/MM/DD, DD-MM-YYYY, or DD/MM/YYYY)",
+		s,
+	)
 }
 
 var addCmd = &cobra.Command{
 	Use:   "add",
 	Short: "Add a new expense",
 	Long:  `Logs a new expense with the specified amount, category, description, and date.`,
+	Example: `  expense-tracker add -a 12.50 -c Food --description "Lunch"
+  expense-tracker add --amount 40 --category Transport --date 2026-07-27
+  expense-tracker add`,
+	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		// Resolve DB path
 		path, err := storage.GetDatabasePath(dbPathFlag)
 		if err != nil {
 			return err
 		}
 
-		// Amount: allow interactive entry when flag not provided
+		addCategory = strings.TrimSpace(addCategory)
+		addDescription = strings.TrimSpace(addDescription)
+		addDateStr = strings.TrimSpace(addDateStr)
+
+		if addCategory == "" {
+			addCategory = "General"
+		}
+
+		// Amount: allow interactive entry when flag not provided.
 		if !cmd.Flags().Changed("amount") {
 			reader := bufio.NewReader(os.Stdin)
+
 			for {
 				fmt.Print("Amount (e.g. 12.34): ")
+
 				raw, _ := reader.ReadString('\n')
 				raw = strings.TrimSpace(raw)
+
 				if raw == "" {
 					fmt.Println("Amount is required.")
 					continue
 				}
-				// strip $ and commas
+
+				// Strip $ and commas.
 				raw = strings.ReplaceAll(raw, "$", "")
 				raw = strings.ReplaceAll(raw, ",", "")
+
 				val, perr := strconv.ParseFloat(raw, 64)
 				if perr != nil || val <= 0 {
 					fmt.Println("Invalid amount. Enter a positive number like 12.34")
 					continue
 				}
+
 				addAmount = val
 				break
 			}
 		}
 
-		// Parse date
+		if addAmount <= 0 {
+			return fmt.Errorf("amount must be greater than 0")
+		}
+
 		var date time.Time
+
 		if addDateStr != "" {
 			parsed, err := tryMultipleDateParsers(addDateStr)
 			if err != nil {
@@ -80,29 +111,32 @@ var addCmd = &cobra.Command{
 			date = time.Now()
 		}
 
-		// Load existing expenses
 		expenses, err := storage.LoadExpenses(path)
 		if err != nil {
 			return err
 		}
 
-		// Add expense
-		updatedExpenses, newExp, err := tracker.AddExpense(expenses, addAmount, addCategory, addDescription, date)
+		updatedExpenses, newExp, err := tracker.AddExpense(
+			expenses,
+			addAmount,
+			addCategory,
+			addDescription,
+			date,
+		)
 		if err != nil {
 			return err
 		}
 
-		// Save back to disk
 		if err := storage.SaveExpenses(path, updatedExpenses); err != nil {
 			return err
 		}
 
-		// Print confirmation
 		color.Green("✓ Expense added successfully!")
 		fmt.Printf("  ID:          %s\n", color.CyanString(newExp.ID))
 		fmt.Printf("  Amount:      $%.2f\n", newExp.Amount)
 		fmt.Printf("  Category:    %s\n", newExp.Category)
 		fmt.Printf("  Date:        %s\n", newExp.Date.Format("2006-01-02"))
+
 		if newExp.Description != "" {
 			fmt.Printf("  Description: %s\n", newExp.Description)
 		}
@@ -112,10 +146,36 @@ var addCmd = &cobra.Command{
 }
 
 func init() {
-	addCmd.Flags().Float64VarP(&addAmount, "amount", "a", 0.0, "Amount of the expense (must be greater than 0)")
-	addCmd.Flags().StringVarP(&addCategory, "category", "c", "General", "Category of the expense")
-	addCmd.Flags().StringVarP(&addDescription, "description", "d", "", "Description of the expense")
-	addCmd.Flags().StringVarP(&addDateStr, "date", "t", "", "Date of the expense in YYYY-MM-DD format (defaults to today)")
+	addCmd.Flags().Float64VarP(
+		&addAmount,
+		"amount",
+		"a",
+		0.0,
+		"Amount of the expense (must be greater than 0)",
+	)
+
+	addCmd.Flags().StringVarP(
+		&addCategory,
+		"category",
+		"c",
+		"General",
+		"Category of the expense",
+	)
+
+	addCmd.Flags().StringVarP(
+		&addDateStr,
+		"date",
+		"d",
+		"",
+		"Date of the expense: YYYY-MM-DD, YYYY/MM/DD, DD-MM-YYYY, or DD/MM/YYYY (defaults to today)",
+	)
+
+	addCmd.Flags().StringVar(
+		&addDescription,
+		"description",
+		"",
+		"Description of the expense",
+	)
 
 	RootCmd.AddCommand(addCmd)
 }
