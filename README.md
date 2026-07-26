@@ -1,77 +1,47 @@
 # Expense Tracker CLI
 
-An elegant, premium Command Line Interface (CLI) for managing your expenses, written in Go. It uses a lightweight, zero-dependency JSON database structure to save your logs locally.
+An elegant, premium Command Line Interface (CLI) for managing your expenses, written in Go.
+
+It uses a lightweight local JSON database structure to store your expense logs on disk.
 
 ## Features
-- **Add Expenses**: Easily log expenses with an amount, category, date, and description.
-- **List Expenses**: View structured grids of expenses with optional category and month-based filtering.
-- **Update Expenses**: Edit specific fields of an logged expense by ID.
-- **Delete Expenses**: Delete logs by ID.
-- **Analytics Summary**: Get overall statistics and a dynamic visual category breakdown directly in your terminal.
 
----
+- **Add Expenses**
+  - Log expenses with amount, category, date, and description.
+  - Interactive amount prompt when `--amount` is not provided.
+  - Supports multiple date formats.
+
+- **List Expenses**
+  - View expenses in a clean terminal table.
+  - Filter by category and month.
+  - Expenses are sorted by date, newest first.
+  - Deterministic ordering using expense ID when dates are equal.
+
+- **Update Expenses**
+  - Update an expense by ID or by list number.
+  - Modify amount, category, description, and/or date.
+  - Supports filtered list selection using `--list-category` and `--list-month`.
+  - Aliases:
+    - `update`
+    - `edit`
+    - `modify`
+
+- **Delete Expenses**
+  - Delete an expense by ID or by list number.
+  - Supports filtered list selection using `--category` and `--month`.
+  - Optional `--yes` flag to skip confirmation.
+
+- **Analytics Summary**
+  - View total spending.
+  - View category breakdown.
+  - Filter summary by category and month.
+  - Visual terminal progress bars for spending distribution.
 
 ## Installation & Build
 
-Ensure you have [Go](https://go.dev/doc/install) installed (version 1.22+ recommended).
+Ensure you have [Go](https://go.dev/doc/install) installed. Go 1.22+ is recommended.
 
-1. Clone the repository and navigate to the directory:
-   ```bash
-   cd "Expense tracker"
-   ```
-2. Build the application:
-   ```bash
-   go build -o expense-tracker
-   ```
-3. Run or install the binary. To make it globally accessible, move it to your `/usr/local/bin` (or equivalent `PATH` directory).
+Clone the repository and navigate into the project directory:
 
----
-
-## Usage
-
-By default, the database is stored at `~/.config/expense-tracker/expenses.json`. You can override this using the `--db-path` global flag, or by setting the `EXPENSE_DB_PATH` environment variable.
-
-### 1. Add a New Expense
 ```bash
-./expense-tracker add -a 12.50 -c Food -d "Lunch at cafe"
-```
-*Optional `--date` / `-t` flag specifies a custom date in `YYYY-MM-DD` format (defaults to today).*
-
-### 2. List Expenses
-```bash
-./expense-tracker list
-```
-Filter by category or month:
-```bash
-./expense-tracker list -c Food
-./expense-tracker list -m 2026-06
-```
-
-### 3. Update an Expense
-```bash
-./expense-tracker update <id> -a 15.00 -d "Updated lunch price"
-```
-
-### 4. Delete an Expense
-```bash
-./expense-tracker delete <id>
-```
-
-### 5. Get Spending Summary
-```bash
-./expense-tracker summary
-```
-Or view a monthly category breakdown:
-```bash
-./expense-tracker summary -m 2026-06
-```
-This produces a terminal-styled visual progress bar breakdown:
-```
-=== EXPENSE SUMMARY FOR 2026-06 ===
-Total Spending: $210.00
-
-Category Breakdown:
-  Food       [████████████░░░░░░░░]  $120.00  (57.1%)
-  Utilities  [██████░░░░░░░░░░░░░░]  $60.00   (28.6%)
-  Travel     [███░░░░░░░░░░░░░░░░░]  $30.00   (14.3%)
-```
+cd "Expense tracker"
