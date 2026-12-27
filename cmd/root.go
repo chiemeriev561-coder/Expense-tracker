@@ -3,6 +3,8 @@ package cmd
 import (
 	"fmt"
 	"os"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -63,4 +65,66 @@ func normalizeFilters(category, month string) (string, string, error) {
 	}
 
 	return category, month, nil
+}
+
+// sortExpensesForDisplay orders expenses newest-first with ID as deterministic tie-breaker.
+func sortExpensesForDisplay(expenses []storage.Expense) {
+	sort.Slice(expenses, func(i, j int) bool {
+		if expenses[i].Date.Equal(expenses[j].Date) {
+			return expenses[i].ID < expenses[j].ID
+		}
+		return expenses[i].Date.After(expenses[j].Date)
+	})
+}
+
+// resolveExpenseTarget resolves target as either a 1-based list index in filtered
+// or an expense ID in expenses.
+func resolveExpenseTarget(expenses, filtered []storage.Expense, target string) (string, int, error) {
+	findByID := func(id string) (bool, int) {
+		found := false
+		for _, e := range expenses {
+			if e.ID == id {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false, 0
+		}
+		for i, e := range filtered {
+			if e.ID == id {
+				return true, i + 1
+			}
+		}
+		return true, 0
+	}
+
+	if n, convErr := strconv.Atoi(target); convErr == nil && strconv.Itoa(n) == target {
+		if n >= 1 && n <= len(filtered) {
+			return filtered[n-1].ID, n, nil
+		}
+
+		// Fallback: numeric string may be an all-digit expense ID.
+		if found, listNum := findByID(target); found {
+			return target, listNum, nil
+		}
+
+		if n < 1 {
+			return "", 0, fmt.Errorf("expense list number must be greater than 0")
+		}
+		if len(filtered) == 0 {
+			return "", 0, fmt.Errorf("no expenses match the specified filters")
+		}
+		return "", 0, fmt.Errorf(
+			"expense #%d not found in the current list (only %d expense(s) shown)",
+			n,
+			len(filtered),
+		)
+	}
+
+	if found, listNum := findByID(target); found {
+		return target, listNum, nil
+	}
+
+	return "", 0, fmt.Errorf("expense with ID %q not found", target)
 }

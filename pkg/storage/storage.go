@@ -61,11 +61,19 @@ func LoadExpenses(dbPath string) ([]Expense, error) {
 		return nil, fmt.Errorf("failed to parse database JSON: %w", err)
 	}
 
+	if expenses == nil {
+		expenses = []Expense{}
+	}
+
 	return expenses, nil
 }
 
 // SaveExpenses saves the list of expenses atomically to the JSON file.
 func SaveExpenses(dbPath string, expenses []Expense) error {
+	if expenses == nil {
+		expenses = []Expense{}
+	}
+
 	dir := filepath.Dir(dbPath)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return fmt.Errorf("failed to create database directory: %w", err)
@@ -104,4 +112,28 @@ func SaveExpenses(dbPath string, expenses []Expense) error {
 	}
 
 	return nil
+}
+
+// WithLock executes fn while holding an exclusive advisory lock for dbPath.
+func WithLock(dbPath string, fn func() error) error {
+	dir := filepath.Dir(dbPath)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return fmt.Errorf("failed to create database directory: %w", err)
+	}
+
+	lockPath := dbPath + ".lock"
+	lockFile, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0644)
+	if err != nil {
+		return fmt.Errorf("failed to open database lock file: %w", err)
+	}
+	defer lockFile.Close()
+
+	if err := lockFileExclusive(lockFile); err != nil {
+		return fmt.Errorf("failed to lock database: %w", err)
+	}
+	defer func() {
+		_ = unlockFile(lockFile)
+	}()
+
+	return fn()
 }

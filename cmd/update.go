@@ -4,8 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -58,149 +56,45 @@ Examples:
 			return fmt.Errorf("expense ID or list number is required")
 		}
 
-		path, err := storage.GetDatabasePath(dbPathFlag)
+		filterCategory, filterMonth, err := normalizeFilters(updateListCategory, updateListMonth)
 		if err != nil {
 			return err
 		}
 
-		expenses, err := storage.LoadExpenses(path)
-		if err != nil {
-			return err
-		}
-
-		if len(expenses) == 0 {
-			color.Yellow("No expenses found. Use 'expense-tracker add' to log your first expense!")
-			return nil
-		}
-
-		// Normalize list filters.
-		filterCategory := strings.TrimSpace(updateListCategory)
-		filterMonth := strings.TrimSpace(updateListMonth)
-
-		if filterMonth != "" {
-			if _, err := time.Parse("2006-01", filterMonth); err != nil {
-				return fmt.Errorf("invalid month %q: expected YYYY-MM, e.g. 2026-07", filterMonth)
-			}
-		}
-
-		filtered := tracker.FilterExpenses(expenses, filterCategory, filterMonth)
-
-		// Match the same display order used by "list".
-		sort.Slice(filtered, func(i, j int) bool {
-			if filtered[i].Date.Equal(filtered[j].Date) {
-				return filtered[i].ID < filtered[j].ID
-			}
-			return filtered[i].Date.After(filtered[j].Date)
-		})
-
-		var (
-			id         string
-			listNumber int
-		)
-
-		// If target is numeric, treat it as a 1-based list number first.
-		if n, convErr := strconv.Atoi(target); convErr == nil {
-			if n < 1 {
-				return fmt.Errorf("expense list number must be greater than 0")
-			}
-
-			if n <= len(filtered) {
-				id = filtered[n-1].ID
-				listNumber = n
-			} else {
-				// Fallback: maybe the user passed a numeric ID.
-				foundByID := false
-				for _, e := range expenses {
-					if e.ID == target {
-						foundByID = true
-						break
-					}
-				}
-
-				if foundByID {
-					id = target
-
-					for i, e := range filtered {
-						if e.ID == id {
-							listNumber = i + 1
-							break
-						}
-					}
-				} else {
-					if len(filtered) == 0 {
-						return fmt.Errorf("no expenses match the specified list filters")
-					}
-
-					return fmt.Errorf(
-						"expense #%d not found in the current list (only %d expense(s) shown)",
-						n,
-						len(filtered),
-					)
-				}
-			}
-		} else {
-			// Otherwise, treat it as an ID.
-			id = target
-
-			found := false
-			for _, e := range expenses {
-				if e.ID == id {
-					found = true
-					break
-				}
-			}
-
-			if !found {
-				return fmt.Errorf("expense with ID %q not found", id)
-			}
-
-			// Try to find its visible list number, if present in filtered output.
-			for i, e := range filtered {
-				if e.ID == id {
-					listNumber = i + 1
-					break
-				}
-			}
-		}
-
-		// Prepare update fields.
+		// Prepare update fields before acquiring lock.
 		var amountPtr *float64
 		if cmd.Flags().Changed("amount") {
 			if math.IsNaN(updateAmount) || math.IsInf(updateAmount, 0) || updateAmount <= 0 {
 				return fmt.Errorf("amount must be a positive number greater than 0")
 			}
-
-			amountPtr = &updateAmount
+			val := updateAmount
+			amountPtr = &val
 		}
 
 		var categoryPtr *string
 		if cmd.Flags().Changed("category") {
-			updateCategory = strings.TrimSpace(updateCategory)
-
-			if updateCategory == "" {
+			cat := strings.TrimSpace(updateCategory)
+			if cat == "" {
 				return fmt.Errorf("category cannot be empty")
 			}
-
-			categoryPtr = &updateCategory
+			categoryPtr = &cat
 		}
 
 		var descriptionPtr *string
 		if cmd.Flags().Changed("description") {
-			updateDescription = strings.TrimSpace(updateDescription)
-
+			desc := strings.TrimSpace(updateDescription)
 			// Empty description is allowed because it can clear the existing description.
-			descriptionPtr = &updateDescription
+			descriptionPtr = &desc
 		}
 
 		var datePtr *time.Time
 		if cmd.Flags().Changed("date") {
-			updateDateStr = strings.TrimSpace(updateDateStr)
-
-			if updateDateStr == "" {
+			dateStr := strings.TrimSpace(updateDateStr)
+			if dateStr == "" {
 				return fmt.Errorf("date cannot be empty")
 			}
 
-			parsedDate, err := tryMultipleDateParsers(updateDateStr)
+			parsedDate, err := tryMultipleDateParsers(dateStr)
 			if err != nil {
 				return fmt.Errorf("invalid date: %w", err)
 			}
@@ -212,40 +106,75 @@ Examples:
 			return errors.New("at least one field flag (--amount, --category, --description, --date) must be provided")
 		}
 
-		// Capture previous values for nicer before/after output.
-		var prev storage.Expense
-		foundPrev := false
-
-		for _, e := range expenses {
-			if e.ID == id {
-				prev = e
-				foundPrev = true
-				break
-			}
-		}
-
-		if !foundPrev {
-			return fmt.Errorf("expense with ID %q not found", id)
-		}
-
-		updatedExpenses, updatedExp, err := tracker.UpdateExpense(
-			expenses,
-			id,
-			amountPtr,
-			categoryPtr,
-			descriptionPtr,
-			datePtr,
-		)
+		path, err := storage.GetDatabasePath(dbPathFlag)
 		if err != nil {
-			if errors.Is(err, tracker.ErrNotFound) {
-				return fmt.Errorf("expense with ID %q not found", id)
-			}
-
 			return err
 		}
 
-		if err := storage.SaveExpenses(path, updatedExpenses); err != nil {
+		var (
+			emptyDB    bool
+			id         string
+			listNumber int
+			prev       storage.Expense
+			updatedExp storage.Expense
+		)
+
+		err = storage.WithLock(path, func() error {
+			expenses, err := storage.LoadExpenses(path)
+			if err != nil {
+				return err
+			}
+
+			if len(expenses) == 0 {
+				emptyDB = true
+				return nil
+			}
+
+			filtered := tracker.FilterExpenses(expenses, filterCategory, filterMonth)
+			sortExpensesForDisplay(filtered)
+
+			var resolveErr error
+			id, listNumber, resolveErr = resolveExpenseTarget(expenses, filtered, target)
+			if resolveErr != nil {
+				return resolveErr
+			}
+
+			for _, e := range expenses {
+				if e.ID == id {
+					prev = e
+					break
+				}
+			}
+
+			updatedExpenses, updated, err := tracker.UpdateExpense(
+				expenses,
+				id,
+				amountPtr,
+				categoryPtr,
+				descriptionPtr,
+				datePtr,
+			)
+			if err != nil {
+				if errors.Is(err, tracker.ErrNotFound) {
+					return fmt.Errorf("expense with ID %q not found", id)
+				}
+				return err
+			}
+
+			if err := storage.SaveExpenses(path, updatedExpenses); err != nil {
+				return err
+			}
+
+			updatedExp = updated
+			return nil
+		})
+		if err != nil {
 			return err
+		}
+
+		if emptyDB {
+			color.Yellow("No expenses found. Use 'expense-tracker add' to log your first expense!")
+			return nil
 		}
 
 		if listNumber > 0 {

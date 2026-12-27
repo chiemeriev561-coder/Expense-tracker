@@ -9,6 +9,7 @@ import (
 	"expense-tracker/pkg/tracker"
 
 	"github.com/fatih/color"
+	"github.com/mattn/go-runewidth"
 	"github.com/spf13/cobra"
 )
 
@@ -26,6 +27,11 @@ var summaryCmd = &cobra.Command{
   expense-tracker summary --category Food --month 2026-07`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		category, month, err := normalizeFilters(summaryCategory, summaryMonth)
+		if err != nil {
+			return err
+		}
+
 		path, err := storage.GetDatabasePath(dbPathFlag)
 		if err != nil {
 			return err
@@ -39,11 +45,6 @@ var summaryCmd = &cobra.Command{
 		if len(expenses) == 0 {
 			color.Yellow("No expenses found. Use 'expense-tracker add' to log your first expense!")
 			return nil
-		}
-
-		category, month, err := normalizeFilters(summaryCategory, summaryMonth)
-		if err != nil {
-			return err
 		}
 
 		filtered := tracker.FilterExpenses(expenses, category, month)
@@ -93,10 +94,10 @@ var summaryCmd = &cobra.Command{
 			return breakdowns[i].Amount > breakdowns[j].Amount
 		})
 
-		maxNameLen := 0
+		maxNameWidth := 0
 		for _, b := range breakdowns {
-			if len(b.Name) > maxNameLen {
-				maxNameLen = len(b.Name)
+			if w := runewidth.StringWidth(b.Name); w > maxNameWidth {
+				maxNameWidth = w
 			}
 		}
 
@@ -124,7 +125,11 @@ var summaryCmd = &cobra.Command{
 			bar := color.CyanString(strings.Repeat("█", filled)) +
 				color.WhiteString(strings.Repeat("░", barWidth-filled))
 
-			padding := strings.Repeat(" ", maxNameLen-len(b.Name))
+			padWidth := maxNameWidth - runewidth.StringWidth(b.Name)
+			if padWidth < 0 {
+				padWidth = 0
+			}
+			padding := strings.Repeat(" ", padWidth)
 
 			fmt.Printf(
 				"  %s%s  [%s]  %s  (%s)\n",

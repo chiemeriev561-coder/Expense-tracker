@@ -2,10 +2,9 @@ package cmd
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
-	"os"
-	"sort"
-	"strconv"
+	"io"
 	"strings"
 
 	"expense-tracker/pkg/storage"
@@ -46,6 +45,11 @@ Examples:
 			return fmt.Errorf("expense ID or list number is required")
 		}
 
+		category, month, err := normalizeFilters(deleteCategory, deleteMonth)
+		if err != nil {
+			return err
+		}
+
 		path, err := storage.GetDatabasePath(dbPathFlag)
 		if err != nil {
 			return err
@@ -61,86 +65,16 @@ Examples:
 			return nil
 		}
 
-		category, month, err := normalizeFilters(deleteCategory, deleteMonth)
+		filtered := tracker.FilterExpenses(expenses, category, month)
+		sortExpensesForDisplay(filtered)
+
+		targetID, listNumber, err := resolveExpenseTarget(expenses, filtered, target)
 		if err != nil {
 			return err
 		}
 
-		filtered := tracker.FilterExpenses(expenses, category, month)
-		if len(filtered) == 0 {
-			color.Yellow("No expenses match the specified filters.")
-			return nil
-		}
-
-		// Match the same display order used by "list".
-		sort.Slice(filtered, func(i, j int) bool {
-			if filtered[i].Date.Equal(filtered[j].Date) {
-				return filtered[i].ID < filtered[j].ID
-			}
-			return filtered[i].Date.After(filtered[j].Date)
-		})
-
-		var (
-			targetID   string
-			listNumber int
-		)
-
-		// If target is numeric, treat it as a 1-based list number first.
-		if n, err := strconv.Atoi(target); err == nil {
-			if n < 1 {
-				return fmt.Errorf("expense list number must be greater than 0")
-			}
-
-			if n > len(filtered) {
-				return fmt.Errorf(
-					"expense #%d not found in the current list (only %d expense(s) shown)",
-					n,
-					len(filtered),
-				)
-			}
-
-			targetID = filtered[n-1].ID
-			listNumber = n
-		} else {
-			// Otherwise, treat it as an ID.
-			targetID = target
-
-			found := false
-			for _, e := range expenses {
-				if e.ID == targetID {
-					found = true
-					break
-				}
-			}
-
-			if !found {
-				return fmt.Errorf("expense with ID %q not found", targetID)
-			}
-
-			// Try to find its visible list number, if it exists in the filtered list.
-			for i, e := range filtered {
-				if e.ID == targetID {
-					listNumber = i + 1
-					break
-				}
-			}
-		}
-
-		// Find the expense in the original unfiltered slice.
-		originalIndex := -1
-		for i, e := range expenses {
-			if e.ID == targetID {
-				originalIndex = i
-				break
-			}
-		}
-
-		if originalIndex == -1 {
-			return fmt.Errorf("expense with ID %q not found", targetID)
-		}
-
 		if !deleteYes {
-			reader := bufio.NewReader(os.Stdin)
+			reader := bufio.NewReader(cmd.InOrStdin())
 
 			if listNumber > 0 {
 				fmt.Printf(
@@ -155,7 +89,10 @@ Examples:
 				)
 			}
 
-			resp, _ := reader.ReadString('\n')
+			resp, readErr := reader.ReadString('\n')
+			if readErr != nil && !errors.Is(readErr, io.EOF) {
+				return fmt.Errorf("failed to read confirmation: %w", readErr)
+			}
 			resp = strings.ToLower(strings.TrimSpace(resp))
 
 			if resp != "y" && resp != "yes" {
@@ -164,18 +101,30 @@ Examples:
 			}
 		}
 
-		deleted := expenses[originalIndex]
+		err = storage.WithLock(path, func() error {
+			freshExpenses, err := storage.LoadExpenses(path)
+			if err != nil {
+				return err
+			}
 
-		updatedExpenses := append(expenses[:originalIndex], expenses[originalIndex+1:]...)
+			updatedExpenses, err := tracker.DeleteExpense(freshExpenses, targetID)
+			if err != nil {
+				if errors.Is(err, tracker.ErrNotFound) {
+					return fmt.Errorf("expense with ID %q not found", targetID)
+				}
+				return err
+			}
 
-		if err := storage.SaveExpenses(path, updatedExpenses); err != nil {
+			return storage.SaveExpenses(path, updatedExpenses)
+		})
+		if err != nil {
 			return err
 		}
 
 		if listNumber > 0 {
-			color.Red("✖ Expense #%d deleted successfully (ID: %s).", listNumber, deleted.ID)
+			color.Red("✖ Expense #%d deleted successfully (ID: %s).", listNumber, targetID)
 		} else {
-			color.Red("✖ Expense deleted successfully (ID: %s).", deleted.ID)
+			color.Red("✖ Expense deleted successfully (ID: %s).", targetID)
 		}
 
 		return nil

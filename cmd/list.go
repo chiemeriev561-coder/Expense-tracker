@@ -2,8 +2,6 @@ package cmd
 
 import (
 	"fmt"
-	"os"
-	"sort"
 
 	"expense-tracker/pkg/storage"
 	"expense-tracker/pkg/tracker"
@@ -27,6 +25,11 @@ var listCmd = &cobra.Command{
   expense-tracker list --category Food`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		category, month, err := normalizeFilters(listCategory, listMonth)
+		if err != nil {
+			return err
+		}
+
 		path, err := storage.GetDatabasePath(dbPathFlag)
 		if err != nil {
 			return err
@@ -42,45 +45,37 @@ var listCmd = &cobra.Command{
 			return nil
 		}
 
-		category, month, err := normalizeFilters(listCategory, listMonth)
-		if err != nil {
-			return err
-		}
-
 		filtered := tracker.FilterExpenses(expenses, category, month)
 		if len(filtered) == 0 {
 			color.Yellow("No expenses match the specified filters.")
 			return nil
 		}
 
-		// Sort by date descending.
-		// Use ID as a tie-breaker so list order is deterministic.
-		sort.Slice(filtered, func(i, j int) bool {
-			if filtered[i].Date.Equal(filtered[j].Date) {
-				return filtered[i].ID < filtered[j].ID
-			}
-			return filtered[i].Date.After(filtered[j].Date)
-		})
+		sortExpensesForDisplay(filtered)
 
-		table := tablewriter.NewTable(os.Stdout)
+		table := tablewriter.NewTable(cmd.OutOrStdout())
 		table.Header("#", "ID", "Date", "Amount", "Category", "Description")
 
 		total := 0.0
 
 		for i, exp := range filtered {
-			table.Append(
+			if err := table.Append(
 				fmt.Sprintf("%d", i+1),
 				exp.ID,
 				exp.Date.Format("2006-01-02"),
 				fmt.Sprintf("$%.2f", exp.Amount),
 				exp.Category,
 				exp.Description,
-			)
+			); err != nil {
+				return err
+			}
 
 			total += exp.Amount
 		}
 
-		table.Render()
+		if err := table.Render(); err != nil {
+			return err
+		}
 
 		color.New(color.Bold).Printf("\nTotal Expenses shown: ")
 		color.New(color.FgGreen, color.Bold).Printf("$%.2f\n", total)

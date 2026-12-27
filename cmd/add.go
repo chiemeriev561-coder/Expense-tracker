@@ -2,8 +2,10 @@ package cmd
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
-	"os"
+	"io"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -67,15 +69,21 @@ var addCmd = &cobra.Command{
 
 		// Amount: allow interactive entry when flag not provided.
 		if !cmd.Flags().Changed("amount") {
-			reader := bufio.NewReader(os.Stdin)
+			reader := bufio.NewReader(cmd.InOrStdin())
 
 			for {
 				fmt.Print("Amount (e.g. 12.34): ")
 
-				raw, _ := reader.ReadString('\n')
-				raw = strings.TrimSpace(raw)
+				raw, readErr := reader.ReadString('\n')
+				if readErr != nil && !errors.Is(readErr, io.EOF) {
+					return fmt.Errorf("failed to read amount: %w", readErr)
+				}
 
+				raw = strings.TrimSpace(raw)
 				if raw == "" {
+					if errors.Is(readErr, io.EOF) {
+						return fmt.Errorf("amount is required")
+					}
 					fmt.Println("Amount is required.")
 					continue
 				}
@@ -85,7 +93,10 @@ var addCmd = &cobra.Command{
 				raw = strings.ReplaceAll(raw, ",", "")
 
 				val, perr := strconv.ParseFloat(raw, 64)
-				if perr != nil || val <= 0 {
+				if perr != nil || math.IsNaN(val) || math.IsInf(val, 0) || val <= 0 {
+					if errors.Is(readErr, io.EOF) {
+						return fmt.Errorf("invalid amount %q: enter a positive finite number like 12.34", raw)
+					}
 					fmt.Println("Invalid amount. Enter a positive number like 12.34")
 					continue
 				}
@@ -95,8 +106,8 @@ var addCmd = &cobra.Command{
 			}
 		}
 
-		if addAmount <= 0 {
-			return fmt.Errorf("amount must be greater than 0")
+		if math.IsNaN(addAmount) || math.IsInf(addAmount, 0) || addAmount <= 0 {
+			return fmt.Errorf("amount must be a finite number greater than 0")
 		}
 
 		var date time.Time
@@ -111,23 +122,32 @@ var addCmd = &cobra.Command{
 			date = time.Now()
 		}
 
-		expenses, err := storage.LoadExpenses(path)
-		if err != nil {
-			return err
-		}
+		var newExp storage.Expense
+		err = storage.WithLock(path, func() error {
+			expenses, err := storage.LoadExpenses(path)
+			if err != nil {
+				return err
+			}
 
-		updatedExpenses, newExp, err := tracker.AddExpense(
-			expenses,
-			addAmount,
-			addCategory,
-			addDescription,
-			date,
-		)
-		if err != nil {
-			return err
-		}
+			updatedExpenses, created, err := tracker.AddExpense(
+				expenses,
+				addAmount,
+				addCategory,
+				addDescription,
+				date,
+			)
+			if err != nil {
+				return err
+			}
 
-		if err := storage.SaveExpenses(path, updatedExpenses); err != nil {
+			if err := storage.SaveExpenses(path, updatedExpenses); err != nil {
+				return err
+			}
+
+			newExp = created
+			return nil
+		})
+		if err != nil {
 			return err
 		}
 

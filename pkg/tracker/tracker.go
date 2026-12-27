@@ -2,9 +2,12 @@ package tracker
 
 import (
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"math"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"expense-tracker/pkg/storage"
@@ -12,22 +15,48 @@ import (
 
 var (
 	ErrNotFound = errors.New("expense not found")
+
+	fallbackCounter uint32
 )
 
 // GenerateID returns a random 8-character hexadecimal string.
 func GenerateID() string {
 	b := make([]byte, 4)
 	if _, err := rand.Read(b); err != nil {
-		// Fallback to time-based fallback if rand fails
-		return hex.EncodeToString([]byte(time.Now().Format("05.000")))[:8]
+		// Fallback to time + monotonic counter if crypto/rand fails
+		n := uint32(time.Now().UnixNano()) ^ atomic.AddUint32(&fallbackCounter, 1)
+		binary.BigEndian.PutUint32(b, n)
 	}
 	return hex.EncodeToString(b)
 }
 
+func validateAmount(amount float64) error {
+	if math.IsNaN(amount) || math.IsInf(amount, 0) {
+		return errors.New("amount must be a finite number")
+	}
+	if amount <= 0 {
+		return errors.New("amount must be greater than zero")
+	}
+	return nil
+}
+
+func generateUniqueID(expenses []storage.Expense) string {
+	existing := make(map[string]struct{}, len(expenses))
+	for _, exp := range expenses {
+		existing[exp.ID] = struct{}{}
+	}
+	for {
+		id := GenerateID()
+		if _, exists := existing[id]; !exists {
+			return id
+		}
+	}
+}
+
 // AddExpense appends a new expense.
 func AddExpense(expenses []storage.Expense, amount float64, category string, description string, date time.Time) ([]storage.Expense, storage.Expense, error) {
-	if amount <= 0 {
-		return nil, storage.Expense{}, errors.New("amount must be greater than zero")
+	if err := validateAmount(amount); err != nil {
+		return nil, storage.Expense{}, err
 	}
 	category = strings.TrimSpace(category)
 	if category == "" {
@@ -35,7 +64,7 @@ func AddExpense(expenses []storage.Expense, amount float64, category string, des
 	}
 
 	newExpense := storage.Expense{
-		ID:          GenerateID(),
+		ID:          generateUniqueID(expenses),
 		Amount:      amount,
 		Category:    category,
 		Description: strings.TrimSpace(description),
@@ -63,16 +92,23 @@ func UpdateExpense(expenses []storage.Expense, id string, amount *float64, categ
 	exp := &expenses[index]
 
 	if amount != nil {
-		if *amount <= 0 {
-			return nil, storage.Expense{}, errors.New("amount must be greater than zero")
+		if err := validateAmount(*amount); err != nil {
+			return nil, storage.Expense{}, err
 		}
+	}
+	var trimmedCategory string
+	if category != nil {
+		trimmedCategory = strings.TrimSpace(*category)
+		if trimmedCategory == "" {
+			return nil, storage.Expense{}, errors.New("category cannot be empty")
+		}
+	}
+
+	if amount != nil {
 		exp.Amount = *amount
 	}
 	if category != nil {
-		cat := strings.TrimSpace(*category)
-		if cat != "" {
-			exp.Category = cat
-		}
+		exp.Category = trimmedCategory
 	}
 	if description != nil {
 		exp.Description = strings.TrimSpace(*description)
